@@ -140,7 +140,9 @@ func (p *moodPlugin) GetSimilarSongsByTrack(req metadata.SimilarSongsByTrackRequ
 	overlap := make(map[string]int)
 	info := make(map[string]taggedTrack)
 	for _, tag := range sourceTags {
-		tracks, err := fetchSongsByTag(tag)
+		// Every song, not a sample: ranking by overlap needs to know all of
+		// each tag's members.
+		tracks, err := fetchAllSongsByTag(tag)
 		if err != nil {
 			continue
 		}
@@ -293,13 +295,16 @@ func (p *moodPlugin) OnTaskExecute(req taskworker.TaskExecuteRequest) (string, e
 	}
 }
 
-// rebuildTagPlaylist gathers every track carrying tag, shuffles, applies the
-// per-artist cap and playlist size, then upserts the resulting playlist. See
+// rebuildTagPlaylist takes a random sample of the tracks carrying tag, applies
+// the per-artist cap and playlist size, then upserts the resulting playlist. See
 // PLAN.md Decision 2 - simpler and run far more often than the original's
 // weekly cadence, since reading tags is cheap compared to the audio analysis
 // that justified that cadence before.
 func rebuildTagPlaylist(tag string) error {
-	tracks, err := fetchSongsByTag(tag)
+	playlistSize := configInt("playlist_size", 50)
+	maxPerArtist := configInt("max_tracks_per_artist", 3)
+
+	tracks, err := fetchSongsByTag(tag, sampleSize(playlistSize, maxPerArtist))
 	if err != nil {
 		return fmt.Errorf("getSongsByUserTag failed: %w", err)
 	}
@@ -308,8 +313,6 @@ func rebuildTagPlaylist(tag string) error {
 		return nil
 	}
 
-	playlistSize := configInt("playlist_size", 50)
-	maxPerArtist := configInt("max_tracks_per_artist", 3)
 	songIDs := selectTracks(tracks, playlistSize, maxPerArtist)
 	if len(songIDs) == 0 {
 		pdk.Log(pdk.LogWarn, "No tracks selected for tag "+tag+" after artist-cap filtering")
@@ -462,11 +465,13 @@ func rebuildCustomPlaylist(def customPlaylistDef) error {
 
 // fetchTracksForCategory fetches and merges tracks across every "category:
 // value" tag in values, deduplicating by track ID (a track matching more
-// than one listed value in the same category should only count once).
+// than one listed value in the same category should only count once). It reads
+// each tag in full: the categories are intersected afterwards, and two random
+// samples could miss most or all of what they have in common.
 func fetchTracksForCategory(category string, values []string) (map[string]taggedTrack, error) {
 	result := map[string]taggedTrack{}
 	for _, v := range values {
-		tracks, err := fetchSongsByTag(category + ":" + v)
+		tracks, err := fetchAllSongsByTag(category + ":" + v)
 		if err != nil {
 			return nil, err
 		}
@@ -600,15 +605,70 @@ func fetchUserTags(trackID string) ([]string, error) {
 	return resp.SubsonicResponse.UserTags.Tag, nil
 }
 
-func fetchSongsByTag(tag string) ([]taggedTrack, error) {
-	body, err := subsonicCall("getSongsByUserTag.view?tag=" + url.QueryEscape(tag))
+// tagPageSize is the most songs requested from getSongsByUserTag at once. At
+// roughly 1.3 KB of JSON per song, this keeps each response well within the
+// limit on what the plugin HTTP host function can return.
+const tagPageSize = 2000
+
+// minSampleSize keeps small playlists drawing from a reasonably wide sample.
+const minSampleSize = 500
+
+// sampleSize is how many random tracks to ask for so that a playlist of size
+// tracks can still be filled after the per-artist cap and duplicate removal.
+func sampleSize(size, maxPerArtist int) int {
+	return min(max(size*max(maxPerArtist, 1)*4, minSampleSize), tagPageSize)
+}
+
+// fetchSongsByTag returns a random sample of up to count tracks carrying tag.
+func fetchSongsByTag(tag string, count int) ([]taggedTrack, error) {
+	tracks, total, err := querySongsByTag(tag, fmt.Sprintf("&count=%d&random=true", count))
 	if err != nil {
 		return nil, err
+	}
+	if total == nil {
+		warnNoPaging(tag)
+	}
+	return tracks, nil
+}
+
+// fetchAllSongsByTag returns every track carrying tag, a page at a time.
+func fetchAllSongsByTag(tag string) ([]taggedTrack, error) {
+	var all []taggedTrack
+	for offset := 0; ; offset += tagPageSize {
+		tracks, total, err := querySongsByTag(tag, fmt.Sprintf("&count=%d&offset=%d", tagPageSize, offset))
+		if err != nil {
+			return nil, err
+		}
+		if total == nil {
+			// The offset was ignored too, so this is already the whole tag.
+			warnNoPaging(tag)
+			return tracks, nil
+		}
+		all = append(all, tracks...)
+		if offset+tagPageSize >= *total {
+			return all, nil
+		}
+	}
+}
+
+func warnNoPaging(tag string) {
+	pdk.Log(pdk.LogWarn, "Server returned every song for "+tag+
+		": update navidrome-experimental, or large tags may fail to load")
+}
+
+// querySongsByTag makes one getSongsByUserTag request. total is the number of
+// songs carrying the tag, or nil when the server is too old to know the count,
+// offset and random parameters and so has returned all of them.
+func querySongsByTag(tag, params string) (tracks []taggedTrack, total *int, err error) {
+	body, err := subsonicCall("getSongsByUserTag.view?tag=" + url.QueryEscape(tag) + params)
+	if err != nil {
+		return nil, nil, err
 	}
 	var resp struct {
 		SubsonicResponse struct {
 			SongsByUserTag struct {
-				Song []struct {
+				TotalCount *int `json:"totalCount"`
+				Song       []struct {
 					ID     string `json:"id"`
 					Title  string `json:"title"`
 					Artist string `json:"artist"`
@@ -617,13 +677,14 @@ func fetchSongsByTag(tag string) ([]taggedTrack, error) {
 		} `json:"subsonic-response"`
 	}
 	if err := json.Unmarshal([]byte(body), &resp); err != nil {
-		return nil, fmt.Errorf("parsing getSongsByUserTag response: %w", err)
+		return nil, nil, fmt.Errorf("parsing getSongsByUserTag response: %w", err)
 	}
-	tracks := make([]taggedTrack, 0, len(resp.SubsonicResponse.SongsByUserTag.Song))
-	for _, s := range resp.SubsonicResponse.SongsByUserTag.Song {
+	result := resp.SubsonicResponse.SongsByUserTag
+	tracks = make([]taggedTrack, 0, len(result.Song))
+	for _, s := range result.Song {
 		tracks = append(tracks, taggedTrack{ID: s.ID, Title: s.Title, Artist: s.Artist})
 	}
-	return tracks, nil
+	return tracks, result.TotalCount, nil
 }
 
 // ── Playlist upsert ──────────────────────────────────────────────

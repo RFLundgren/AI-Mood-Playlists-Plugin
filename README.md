@@ -16,7 +16,7 @@ instead of running its own audio analysis.
 
 ## Status
 
-**Working, tested end-to-end in production.** Builds cleanly via TinyGo, 39 unit tests pass natively (no WASM
+**Working, tested end-to-end in production.** Builds cleanly via TinyGo, 46 unit tests pass natively (no WASM
 runtime needed), and it's been run against a real library with real AI-Auto-Tagging-written tags.
 
 ## Why this fork exists
@@ -52,18 +52,24 @@ cost belongs to AI Auto-Tagging; see that repo's README for its cost disclaimer.
 1. On a configurable schedule (hourly by default — cheap, since it's just reading tags someone else already
    computed, not doing any analysis itself), discovers every distinct tag value AI Auto-Tagging has written via
    `getAllUserTags.view`, filtered to the configured categories (`genre`/`mood` by default).
-2. For each qualifying tag value, gathers every track carrying it (`getSongsByUserTag.view`), shuffles, walks the
-   shuffled list applying a per-artist cap, stops once the configured playlist size is reached, and
-   creates/updates a playlist via `createPlaylist`/`updatePlaylist`.
+2. For each qualifying tag value, asks for a random sample of the tracks carrying it
+   (`getSongsByUserTag.view`), walks the sample applying a per-artist cap, stops once the configured playlist size
+   is reached, and creates/updates a playlist via `createPlaylist`/`updatePlaylist`. The sample is four times the
+   playlist size times the per-artist cap, between 500 and 2,000 tracks. **Playlists vary between rebuilds**,
+   because each one draws a new sample.
 3. Playlist names are prefixed `AI ` by default (e.g. `AI Chill Mix`, `AI Rock`) specifically so they never
    collide with the original audio-analysis plugin's playlist names if both are installed side by side — its
    "createPlaylist" name-prefix matching would otherwise find and silently overwrite the wrong playlist. This
    prefix is configurable — see **Naming your playlists** below.
 4. Instant Mix is reimplemented around shared-tag overlap: similar tracks are ranked by how many tags they share
    with the source track, instead of continuous audio-vector distance (which discrete tags can't represent).
-5. Optionally, user-defined combination playlists (genre AND mood together, e.g. "Workout Rock") are built the
-   same way from their own matching track set — see **Building your own genre + mood combination playlists**
-   below.
+5. Optionally, user-defined combination playlists (genre AND mood together, e.g. "Workout Rock") are built from
+   their own matching track set — see **Building your own genre + mood combination playlists** below. These, and
+   Instant Mix, read each tag they need in full, 2,000 tracks at a time, so that no overlap between tags is missed.
+
+Asking for samples and pages needs a `navidrome-experimental` build from 15 December 2026 or later (the `develop`
+image, or a release after `v0.65.0-experimental.1`). On an older one the plugin still receives whole tags, logs a
+warning, and very large tags can fail to load.
 
 Playlist cover art is not something this plugin sets — Navidrome automatically generates a 4-tile mosaic from a
 playlist's own tracks' album art the moment it has tracks, so this comes for free with zero extra work.

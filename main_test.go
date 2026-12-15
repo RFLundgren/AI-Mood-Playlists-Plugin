@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -157,21 +158,123 @@ func TestFetchAllUserTags(t *testing.T) {
 	require.Equal(t, []string{"genre:rock", "mood:chill"}, tags)
 }
 
-func TestFetchSongsByTag(t *testing.T) {
-	resetMocks()
-	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=mood%3Achill").
-		Return(`{"subsonic-response":{"songsByUserTag":{"song":[
-			{"id":"t1","title":"Song One","artist":"Artist A"},
-			{"id":"t2","title":"Song Two","artist":"Artist B"}
-		]}}}`, nil).Once()
+func songsResponse(total int, ids ...string) string {
+	songs := make([]string, len(ids))
+	for i, id := range ids {
+		songs[i] = fmt.Sprintf(`{"id":%q,"title":%q,"artist":%q}`, id, "Title "+id, "Artist "+id)
+	}
+	return fmt.Sprintf(`{"subsonic-response":{"songsByUserTag":{"totalCount":%d,"song":[%s]}}}`,
+		total, strings.Join(songs, ","))
+}
 
-	tracks, err := fetchSongsByTag("mood:chill")
+func trackIDs(tracks []taggedTrack) []string {
+	ids := make([]string, len(tracks))
+	for i, t := range tracks {
+		ids[i] = t.ID
+	}
+	return ids
+}
+
+// oldServerResponse is what a server without count/offset/random sends.
+const oldServerResponse = `{"subsonic-response":{"songsByUserTag":{"song":[
+	{"id":"t1","title":"Song One","artist":"Artist A"},
+	{"id":"t2","title":"Song Two","artist":"Artist B"}
+]}}}`
+
+func loggedWarnings() int {
+	n := 0
+	for _, call := range pdk.PDKMock.Calls {
+		if call.Method == "Log" && call.Arguments.Get(0) == pdk.LogWarn {
+			n++
+		}
+	}
+	return n
+}
+
+func TestSampleSize(t *testing.T) {
+	require.Equal(t, 600, sampleSize(50, 3))
+	require.Equal(t, 500, sampleSize(20, 2), "never below the minimum")
+	require.Equal(t, 2000, sampleSize(200, 5), "never above one page")
+	require.Equal(t, 1200, sampleSize(300, 0), "no artist cap still scales with the playlist")
+}
+
+func TestFetchSongsByTag_AsksForARandomSample(t *testing.T) {
+	resetMocks()
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=mood%3Achill&count=600&random=true").
+		Return(songsResponse(10589, "t1", "t2"), nil).Once()
+
+	tracks, err := fetchSongsByTag("mood:chill", 600)
 
 	require.NoError(t, err)
 	require.Equal(t, []taggedTrack{
-		{ID: "t1", Title: "Song One", Artist: "Artist A"},
-		{ID: "t2", Title: "Song Two", Artist: "Artist B"},
+		{ID: "t1", Title: "Title t1", Artist: "Artist t1"},
+		{ID: "t2", Title: "Title t2", Artist: "Artist t2"},
 	}, tracks)
+	require.Zero(t, loggedWarnings())
+}
+
+func TestFetchSongsByTag_OldServerStillWorksAndWarns(t *testing.T) {
+	resetMocks()
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=mood%3Achill&count=600&random=true").
+		Return(oldServerResponse, nil).Once()
+
+	tracks, err := fetchSongsByTag("mood:chill", 600)
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"t1", "t2"}, trackIDs(tracks))
+	require.Equal(t, 1, loggedWarnings())
+}
+
+func TestFetchAllSongsByTag_ReadsEveryPage(t *testing.T) {
+	resetMocks()
+	for offset, id := range map[int]string{0: "t1", 2000: "t2", 4000: "t3"} {
+		host.SubsonicAPIMock.On("Call",
+			fmt.Sprintf("getSongsByUserTag.view?tag=mood%%3Achill&count=2000&offset=%d", offset)).
+			Return(songsResponse(4001, id), nil).Once()
+	}
+
+	tracks, err := fetchAllSongsByTag("mood:chill")
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"t1", "t2", "t3"}, trackIDs(tracks))
+	host.SubsonicAPIMock.AssertExpectations(t)
+}
+
+func TestFetchAllSongsByTag_StopsWhenTheTagFillsExactlyOnePage(t *testing.T) {
+	resetMocks()
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=mood%3Achill&count=2000&offset=0").
+		Return(songsResponse(2000, "t1"), nil).Once()
+
+	_, err := fetchAllSongsByTag("mood:chill")
+
+	require.NoError(t, err)
+	host.SubsonicAPIMock.AssertNumberOfCalls(t, "Call", 1)
+}
+
+func TestFetchAllSongsByTag_OldServerIsAskedOnlyOnce(t *testing.T) {
+	resetMocks()
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=mood%3Achill&count=2000&offset=0").
+		Return(oldServerResponse, nil).Once()
+
+	tracks, err := fetchAllSongsByTag("mood:chill")
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"t1", "t2"}, trackIDs(tracks))
+	require.Equal(t, 1, loggedWarnings())
+	host.SubsonicAPIMock.AssertNumberOfCalls(t, "Call", 1)
+}
+
+func TestFetchAllSongsByTag_FailedPageFailsTheWholeFetch(t *testing.T) {
+	resetMocks()
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=mood%3Achill&count=2000&offset=0").
+		Return(songsResponse(2001, "t1"), nil).Once()
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=mood%3Achill&count=2000&offset=2000").
+		Return("", errors.New("boom")).Once()
+
+	tracks, err := fetchAllSongsByTag("mood:chill")
+
+	require.Error(t, err)
+	require.Nil(t, tracks)
 }
 
 // ── Custom combination playlists ─────────────────────────────────
@@ -234,13 +337,13 @@ func TestParseCustomPlaylists_BlankInputYieldsNoEntries(t *testing.T) {
 
 func TestRebuildCustomPlaylist_GenreAndMoodAreCombinedWithAnd(t *testing.T) {
 	resetMocks()
-	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=genre%3Arock").
-		Return(`{"subsonic-response":{"songsByUserTag":{"song":[
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=genre%3Arock&count=2000&offset=0").
+		Return(`{"subsonic-response":{"songsByUserTag":{"totalCount":3,"song":[
 			{"id":"t1","title":"Rock Only","artist":"A"},
 			{"id":"t2","title":"Rock And Energetic","artist":"B"}
 		]}}}`, nil).Once()
-	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=mood%3Aenergetic").
-		Return(`{"subsonic-response":{"songsByUserTag":{"song":[
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=mood%3Aenergetic&count=2000&offset=0").
+		Return(`{"subsonic-response":{"songsByUserTag":{"totalCount":3,"song":[
 			{"id":"t2","title":"Rock And Energetic","artist":"B"},
 			{"id":"t3","title":"Energetic Only","artist":"C"}
 		]}}}`, nil).Once()
@@ -270,12 +373,41 @@ func TestRebuildCustomPlaylist_GenreAndMoodAreCombinedWithAnd(t *testing.T) {
 	require.NotContains(t, createdURI, "songId=t3")
 }
 
+func TestRebuildCustomPlaylist_FindsOverlapBeyondTheFirstPage(t *testing.T) {
+	resetMocks()
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=genre%3Arock&count=2000&offset=0").
+		Return(songsResponse(1, "t9"), nil).Once()
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=mood%3Aenergetic&count=2000&offset=0").
+		Return(songsResponse(2001, "t1"), nil).Once()
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=mood%3Aenergetic&count=2000&offset=2000").
+		Return(songsResponse(2001, "t9"), nil).Once()
+	host.ConfigMock.On("GetInt", "playlist_size").Return(int64(50), true).Once()
+	host.ConfigMock.On("GetInt", "max_tracks_per_artist").Return(int64(3), true).Once()
+	host.SubsonicAPIMock.On("Call", "getPlaylists.view?").
+		Return(`{"subsonic-response":{"playlists":{"playlist":[]}}}`, nil).Times(2)
+	host.ConfigMock.On("Get", "show_dates_in_title").Return("false", true)
+	var createdURI string
+	host.SubsonicAPIMock.On("Call", mock.MatchedBy(func(uri string) bool {
+		if strings.HasPrefix(uri, "createPlaylist?") {
+			createdURI = uri
+			return true
+		}
+		return false
+	})).Return(`{"subsonic-response":{}}`, nil).Once()
+
+	err := rebuildCustomPlaylist(customPlaylistDef{Name: "Late", Genres: []string{"rock"}, Moods: []string{"energetic"}})
+
+	require.NoError(t, err)
+	require.Contains(t, createdURI, "songId=t9")
+	require.Equal(t, 1, strings.Count(createdURI, "songId="))
+}
+
 func TestRebuildCustomPlaylist_GenreOnlyMatchesAnyListedGenre(t *testing.T) {
 	resetMocks()
-	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=genre%3Arock").
-		Return(`{"subsonic-response":{"songsByUserTag":{"song":[{"id":"t1","title":"R","artist":"A"}]}}}`, nil).Once()
-	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=genre%3Ametal").
-		Return(`{"subsonic-response":{"songsByUserTag":{"song":[{"id":"t2","title":"M","artist":"B"}]}}}`, nil).Once()
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=genre%3Arock&count=2000&offset=0").
+		Return(`{"subsonic-response":{"songsByUserTag":{"totalCount":3,"song":[{"id":"t1","title":"R","artist":"A"}]}}}`, nil).Once()
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=genre%3Ametal&count=2000&offset=0").
+		Return(`{"subsonic-response":{"songsByUserTag":{"totalCount":3,"song":[{"id":"t2","title":"M","artist":"B"}]}}}`, nil).Once()
 	host.ConfigMock.On("GetInt", "playlist_size").Return(int64(50), true).Once()
 	host.ConfigMock.On("GetInt", "max_tracks_per_artist").Return(int64(3), true).Once()
 	host.SubsonicAPIMock.On("Call", "getPlaylists.view?").
@@ -299,8 +431,8 @@ func TestRebuildCustomPlaylist_GenreOnlyMatchesAnyListedGenre(t *testing.T) {
 
 func TestRebuildCustomPlaylist_SizeAndArtistCapOverridesWinOverGlobalDefaults(t *testing.T) {
 	resetMocks()
-	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=mood%3Achill").
-		Return(`{"subsonic-response":{"songsByUserTag":{"song":[
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=mood%3Achill&count=2000&offset=0").
+		Return(`{"subsonic-response":{"songsByUserTag":{"totalCount":3,"song":[
 			{"id":"t1","title":"One","artist":"Same"},
 			{"id":"t2","title":"Two","artist":"Same"},
 			{"id":"t3","title":"Three","artist":"Other"}
@@ -334,10 +466,10 @@ func TestRebuildCustomPlaylist_SizeAndArtistCapOverridesWinOverGlobalDefaults(t 
 
 func TestRebuildCustomPlaylist_NoMatchingTracksIsNotAnError(t *testing.T) {
 	resetMocks()
-	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=genre%3Arock").
-		Return(`{"subsonic-response":{"songsByUserTag":{"song":[{"id":"t1","title":"R","artist":"A"}]}}}`, nil).Once()
-	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=mood%3Achill").
-		Return(`{"subsonic-response":{"songsByUserTag":{}}}`, nil).Once()
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=genre%3Arock&count=2000&offset=0").
+		Return(`{"subsonic-response":{"songsByUserTag":{"totalCount":3,"song":[{"id":"t1","title":"R","artist":"A"}]}}}`, nil).Once()
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=mood%3Achill&count=2000&offset=0").
+		Return(`{"subsonic-response":{"songsByUserTag":{"totalCount":0}}}`, nil).Once()
 
 	err := rebuildCustomPlaylist(customPlaylistDef{Name: "Empty", Genres: []string{"rock"}, Moods: []string{"chill"}})
 
@@ -377,8 +509,8 @@ func TestStartRebuild_QueuesCustomPlaylistsAlongsideTagPlaylists(t *testing.T) {
 
 func TestOnTaskExecute_DispatchesCustomPlaylistPayload(t *testing.T) {
 	resetMocks()
-	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=genre%3Arock").
-		Return(`{"subsonic-response":{"songsByUserTag":{"song":[{"id":"t1","title":"T","artist":"A"}]}}}`, nil).Once()
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=genre%3Arock&count=2000&offset=0").
+		Return(`{"subsonic-response":{"songsByUserTag":{"totalCount":3,"song":[{"id":"t1","title":"T","artist":"A"}]}}}`, nil).Once()
 	host.ConfigMock.On("GetInt", "playlist_size").Return(int64(50), true).Once()
 	host.ConfigMock.On("GetInt", "max_tracks_per_artist").Return(int64(3), true).Once()
 	host.SubsonicAPIMock.On("Call", "getPlaylists.view?").
@@ -510,8 +642,8 @@ func TestStartRebuild_ExplicitlyEmptyAllowlistBuildsNothingForThatCategory(t *te
 
 func TestRebuildTagPlaylist_SelectsAndUpsertsPlaylist(t *testing.T) {
 	resetMocks()
-	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=mood%3Achill").
-		Return(`{"subsonic-response":{"songsByUserTag":{"song":[
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=mood%3Achill&count=600&random=true").
+		Return(`{"subsonic-response":{"songsByUserTag":{"totalCount":3,"song":[
 			{"id":"t1","title":"Song One","artist":"Artist A"},
 			{"id":"t2","title":"Song Two","artist":"Artist B"}
 		]}}}`, nil).Once()
@@ -532,8 +664,10 @@ func TestRebuildTagPlaylist_SelectsAndUpsertsPlaylist(t *testing.T) {
 
 func TestRebuildTagPlaylist_NoTracksIsNotAnError(t *testing.T) {
 	resetMocks()
-	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=mood%3Aobscure").
-		Return(`{"subsonic-response":{"songsByUserTag":{}}}`, nil).Once()
+	host.ConfigMock.On("GetInt", "playlist_size").Return(int64(50), true).Once()
+	host.ConfigMock.On("GetInt", "max_tracks_per_artist").Return(int64(3), true).Once()
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=mood%3Aobscure&count=600&random=true").
+		Return(`{"subsonic-response":{"songsByUserTag":{"totalCount":0}}}`, nil).Once()
 
 	err := rebuildTagPlaylist("mood:obscure")
 
@@ -542,8 +676,8 @@ func TestRebuildTagPlaylist_NoTracksIsNotAnError(t *testing.T) {
 
 func TestOnTaskExecute_ParsesPayloadAndRebuilds(t *testing.T) {
 	resetMocks()
-	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=genre%3Arock").
-		Return(`{"subsonic-response":{"songsByUserTag":{"song":[{"id":"t1","title":"T","artist":"A"}]}}}`, nil).Once()
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=genre%3Arock&count=600&random=true").
+		Return(`{"subsonic-response":{"songsByUserTag":{"totalCount":3,"song":[{"id":"t1","title":"T","artist":"A"}]}}}`, nil).Once()
 	host.ConfigMock.On("GetInt", "playlist_size").Return(int64(50), true)
 	host.ConfigMock.On("GetInt", "max_tracks_per_artist").Return(int64(3), true)
 	host.SubsonicAPIMock.On("Call", "getPlaylists.view?").
@@ -580,14 +714,14 @@ func TestGetSimilarSongsByTrack_RanksByTagOverlap(t *testing.T) {
 	resetMocks()
 	host.SubsonicAPIMock.On("Call", "getUserTags.view?id=source").
 		Return(`{"subsonic-response":{"userTags":{"tag":["genre:rock","mood:energetic"]}}}`, nil).Once()
-	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=genre%3Arock").
-		Return(`{"subsonic-response":{"songsByUserTag":{"song":[
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=genre%3Arock&count=2000&offset=0").
+		Return(`{"subsonic-response":{"songsByUserTag":{"totalCount":3,"song":[
 			{"id":"source","title":"Source Track","artist":"Me"},
 			{"id":"t1","title":"Only Genre Match","artist":"A"},
 			{"id":"t2","title":"Both Match","artist":"B"}
 		]}}}`, nil).Once()
-	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=mood%3Aenergetic").
-		Return(`{"subsonic-response":{"songsByUserTag":{"song":[
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=mood%3Aenergetic&count=2000&offset=0").
+		Return(`{"subsonic-response":{"songsByUserTag":{"totalCount":3,"song":[
 			{"id":"t2","title":"Both Match","artist":"B"}
 		]}}}`, nil).Once()
 
