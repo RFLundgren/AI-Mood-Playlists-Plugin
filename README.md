@@ -149,6 +149,17 @@ If you change the prefix after playlists already exist under the old one, the ol
 as-is (they're orphaned, not renamed or deleted) and new ones are created under the new prefix on the next
 rebuild — so it's worth deleting the old ones by hand if you don't want duplicates.
 
+## Playlist groups
+
+Navidrome Experimental can file playlists into groups (folders in the sidebar and in apps like Cirque). On such a
+server, a **new** playlist is filed in a group: `AI Moods` for mood playlists, `AI Genres` for genre playlists and
+`AI Playlists` for custom playlists and any other tag category. Change or clear these with the three
+`playlist_group_*` settings (type `none` for no group).
+
+The group is only applied when a playlist is first created. Every rebuild finds the existing playlist by its name,
+wherever you have moved it, and replaces its tracks in place without sending a group, so playlists you have
+re-filed stay where you put them. Other servers ignore the setting.
+
 ## Building your own genre + mood combination playlists
 
 Everything above builds one playlist per single tag value (one genre, or one mood). The **Custom Combination
@@ -205,6 +216,7 @@ Set via Navidrome's Admin → Plugins → AI Mood Playlists → Config, after in
 | `playlist_tag_categories` | `genre,mood` | Which tag categories to build playlists from at all |
 | `genre_allowlist` / `mood_allowlist` | full built-in vocabulary (pre-filled, editable) | Comma-separated list of genre/mood values to build a playlist for. Delete entries to narrow it down, clear entirely to build none for that category. See **Picking which playlists get created** above |
 | `playlist_name_prefix` | `AI ` | Text prepended to every auto-generated playlist name. See **Naming your playlists** above |
+| `playlist_group_moods` / `playlist_group_genres` / `playlist_group_other` | `AI Moods` / `AI Genres` / `AI Playlists` | The playlist group new playlists are filed in on a Navidrome with playlist groups (other servers ignore it). Applied only when a playlist is first created; type `none` for no group. See **Playlist groups** below |
 | `custom_playlists` | empty (= none) | User-defined genre+mood combination playlists, one per line/`;`. See **Building your own genre + mood combination playlists** above |
 | `playlist_size` | `50` | Tracks per playlist |
 | `max_tracks_per_artist` | `3` | Per-artist cap per playlist (0 = no limit) |
