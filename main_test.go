@@ -44,6 +44,11 @@ func resetMocks() {
 	// tests only need to override it if they're specifically testing that.
 	host.ConfigMock.On("Get", "playlist_name_prefix").Return("", false).Maybe()
 
+	// New playlists are filed in a group - default the group settings to "unset".
+	host.ConfigMock.On("Get", "playlist_group_moods").Return("", false).Maybe()
+	host.ConfigMock.On("Get", "playlist_group_genres").Return("", false).Maybe()
+	host.ConfigMock.On("Get", "playlist_group_other").Return("", false).Maybe()
+
 	// startRebuild always reads custom_playlists too - default to "unset"
 	// (= no custom playlists defined) so tests only need to override it if
 	// they're specifically testing the custom-playlist path.
@@ -795,4 +800,94 @@ func TestOnCallback_UnknownPayloadIsHarmless(t *testing.T) {
 	err := (&moodPlugin{}).OnCallback(scheduler.SchedulerCallbackRequest{Payload: "something-unexpected"})
 
 	require.NoError(t, err)
+}
+
+// ── Playlist groups ──────────────────────────────────────────────
+
+func captureCreate(t *testing.T) *string {
+	t.Helper()
+	var uri string
+	host.ConfigMock.On("Get", "show_dates_in_title").Return("false", true)
+	host.SubsonicAPIMock.On("Call", mock.MatchedBy(func(u string) bool {
+		if strings.HasPrefix(u, "createPlaylist?") {
+			uri = u
+			return true
+		}
+		return false
+	})).Return(`{"subsonic-response":{}}`, nil)
+	host.SubsonicAPIMock.On("Call", mock.MatchedBy(func(u string) bool { return strings.HasPrefix(u, "updatePlaylist?") })).
+		Return(`{"subsonic-response":{}}`, nil).Maybe()
+	return &uri
+}
+
+func TestUpsertPlaylist_NewPlaylistIsFiledInTheGroup(t *testing.T) {
+	resetMocks()
+	host.SubsonicAPIMock.On("Call", "getPlaylists.view?").Return(`{"subsonic-response":{"playlists":{"playlist":[]}}}`, nil)
+	uri := captureCreate(t)
+
+	upsertPlaylist("AI Chill Mix", []string{"t1"}, map[string]string{}, "AI Moods")
+
+	require.Contains(t, *uri, "name=AI+Chill+Mix")
+	require.Contains(t, *uri, "group=AI+Moods")
+}
+
+func TestUpsertPlaylist_ExistingPlaylistIsReplacedWithoutTouchingItsGroup(t *testing.T) {
+	resetMocks()
+	var calls []string
+	host.ConfigMock.On("Get", "show_dates_in_title").Return("false", true)
+	host.SubsonicAPIMock.On("Call", mock.MatchedBy(func(u string) bool {
+		calls = append(calls, u)
+		return strings.HasPrefix(u, "createPlaylist?") || strings.HasPrefix(u, "updatePlaylist?")
+	})).Return(`{"subsonic-response":{}}`, nil)
+
+	// The user moved "AI Chill Mix" into their own group; the rebuild finds it by name.
+	upsertPlaylist("AI Chill Mix", []string{"t1"}, map[string]string{"AI Chill Mix": "p1"}, "AI Moods")
+
+	require.NotEmpty(t, calls)
+	for _, c := range calls {
+		require.NotContains(t, c, "group=")
+		require.Contains(t, c, "playlistId=p1")
+	}
+}
+
+func TestUpsertPlaylist_NoGroupWhenEmpty(t *testing.T) {
+	resetMocks()
+	host.SubsonicAPIMock.On("Call", "getPlaylists.view?").Return(`{"subsonic-response":{"playlists":{"playlist":[]}}}`, nil)
+	uri := captureCreate(t)
+
+	upsertPlaylist("AI Chill Mix", []string{"t1"}, map[string]string{}, "")
+
+	require.NotContains(t, *uri, "group=")
+}
+
+func TestGroupForTag_UsesTheSettingPerCategory(t *testing.T) {
+	resetMocks()
+	host.ConfigMock.ExpectedCalls = nil
+	host.ConfigMock.On("Get", "playlist_group_moods").Return("Feelings", true)
+	host.ConfigMock.On("Get", "playlist_group_genres").Return("none", true)
+	host.ConfigMock.On("Get", "playlist_group_other").Return("", false)
+
+	require.Equal(t, "Feelings", groupForTag("mood:chill"))
+	require.Equal(t, "", groupForTag("genre:rock"), "none means no group")
+	require.Equal(t, "AI Playlists", groupForTag("era:90s"), "a blank setting restores the default")
+}
+
+func TestGroupForTag_Defaults(t *testing.T) {
+	resetMocks()
+	require.Equal(t, "AI Moods", groupForTag("mood:chill"))
+	require.Equal(t, "AI Genres", groupForTag("genre:rock"))
+	require.Equal(t, "AI Playlists", groupForTag("energy:high"))
+}
+
+func TestRebuildCustomPlaylist_NewPlaylistGoesInTheOtherGroup(t *testing.T) {
+	resetMocks()
+	host.SubsonicAPIMock.On("Call", "getSongsByUserTag.view?tag=genre%3Arock&count=2000&offset=0").
+		Return(`{"subsonic-response":{"songsByUserTag":{"totalCount":1,"song":[{"id":"t1","title":"R","artist":"A"}]}}}`, nil).Once()
+	host.ConfigMock.On("GetInt", "playlist_size").Return(int64(50), true).Once()
+	host.ConfigMock.On("GetInt", "max_tracks_per_artist").Return(int64(3), true).Once()
+	host.SubsonicAPIMock.On("Call", "getPlaylists.view?").Return(`{"subsonic-response":{"playlists":{"playlist":[]}}}`, nil)
+	uri := captureCreate(t)
+
+	require.NoError(t, rebuildCustomPlaylist(customPlaylistDef{Name: "Rock Only", Genres: []string{"rock"}}))
+	require.Contains(t, *uri, "group=AI+Playlists")
 }

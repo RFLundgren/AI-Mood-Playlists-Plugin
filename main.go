@@ -320,7 +320,7 @@ func rebuildTagPlaylist(tag string) error {
 	}
 
 	existingIDs := getExistingPlaylistIDs()
-	upsertPlaylist(tagLabel(tag), songIDs, existingIDs)
+	upsertPlaylist(tagLabel(tag), songIDs, existingIDs, groupForTag(tag))
 	return nil
 }
 
@@ -459,7 +459,7 @@ func rebuildCustomPlaylist(def customPlaylistDef) error {
 	}
 
 	existingIDs := getExistingPlaylistIDs()
-	upsertPlaylist(playlistPrefix()+def.Name, songIDs, existingIDs)
+	upsertPlaylist(playlistPrefix()+def.Name, songIDs, existingIDs, configGroup("playlist_group_other", defaultGroupOther))
 	return nil
 }
 
@@ -719,10 +719,45 @@ func getExistingPlaylistIDs() map[string]string {
 	return result
 }
 
+// Default playlist groups (a Navidrome experimental feature; other servers
+// ignore the parameter). "none" in a setting means "do not group".
+const (
+	defaultGroupMoods  = "AI Moods"
+	defaultGroupGenres = "AI Genres"
+	defaultGroupOther  = "AI Playlists"
+)
+
+// configGroup reads a group setting. A blank setting falls back to the
+// default (like every other setting here), so "none" is how you ask for no group.
+func configGroup(key, def string) string {
+	g := strings.TrimSpace(configString(key, def))
+	if strings.EqualFold(g, "none") {
+		return ""
+	}
+	return g
+}
+
+// groupForTag picks the group a new playlist for a "category:value" tag is
+// filed in: moods and genres have their own, every other category shares one.
+func groupForTag(tag string) string {
+	category, _, _ := strings.Cut(tag, ":")
+	switch category {
+	case "mood":
+		return configGroup("playlist_group_moods", defaultGroupMoods)
+	case "genre":
+		return configGroup("playlist_group_genres", defaultGroupGenres)
+	}
+	return configGroup("playlist_group_other", defaultGroupOther)
+}
+
 // upsertPlaylist creates a new playlist or replaces the tracks in an
 // existing one, matched by name prefix, and stamps a "last generated"
 // timestamp into the title/comment per the show_dates_in_title setting.
-func upsertPlaylist(baseLabel string, songIDs []string, existingIDs map[string]string) {
+//
+// group is applied only when the playlist is created. An existing playlist is
+// found by name wherever the user has filed it and is never sent a group, so
+// moving a playlist between groups survives every rebuild.
+func upsertPlaylist(baseLabel string, songIDs []string, existingIDs map[string]string, group string) {
 	now := time.Now().Format("02 Jan, 15:04")
 
 	fullName := baseLabel
@@ -748,6 +783,9 @@ func upsertPlaylist(baseLabel string, songIDs []string, existingIDs map[string]s
 		params = "playlistId=" + url.QueryEscape(plID)
 	} else {
 		params = "name=" + url.QueryEscape(fullName)
+		if group != "" {
+			params += "&group=" + url.QueryEscape(group)
+		}
 	}
 	for _, id := range songIDs {
 		params += "&songId=" + url.QueryEscape(id)

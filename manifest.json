@@ -3,7 +3,7 @@
   "name": "AI Mood Playlists",
   "id": "ai-mood-playlists",
   "author": "RFLundgren",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "AI-tag-powered mood/genre playlists, forked from Mood Playlists to consume AI Auto-Tagging's tags instead of audio analysis.",
   "website": "https://github.com/RFLundgren/ai-mood-playlists",
   "actions": [
@@ -64,6 +64,24 @@
           "title": "Playlist Name Prefix",
           "description": "Text prepended to every auto-generated playlist name (e.g. 'AI Chill Mix'). Change this if it collides with playlist names you already have, or to personalize it. Leave blank to restore the default 'AI '.",
           "default": "AI "
+        },
+        "playlist_group_moods": {
+          "type": "string",
+          "title": "Group for Mood Playlists",
+          "description": "The playlist group new mood playlists are filed in (needs a Navidrome with playlist groups; other servers ignore it). Only used when a playlist is first created: rebuilds find existing playlists by name wherever you have moved them and never move them. Type none for no group. A blank box restores the default 'AI Moods'.",
+          "default": "AI Moods"
+        },
+        "playlist_group_genres": {
+          "type": "string",
+          "title": "Group for Genre Playlists",
+          "description": "The group new genre playlists are filed in. Type none for no group. A blank box restores the default 'AI Genres'.",
+          "default": "AI Genres"
+        },
+        "playlist_group_other": {
+          "type": "string",
+          "title": "Group for Other Playlists",
+          "description": "The group for custom playlists and any other tag category. Type none for no group. A blank box restores the default 'AI Playlists'.",
+          "default": "AI Playlists"
         },
         "custom_playlists": {
           "type": "string",
@@ -198,6 +216,23 @@
             {
               "type": "Control",
               "scope": "#/properties/playlist_name_prefix"
+            },
+            {
+              "type": "HorizontalLayout",
+              "elements": [
+                {
+                  "type": "Control",
+                  "scope": "#/properties/playlist_group_moods"
+                },
+                {
+                  "type": "Control",
+                  "scope": "#/properties/playlist_group_genres"
+                },
+                {
+                  "type": "Control",
+                  "scope": "#/properties/playlist_group_other"
+                }
+              ]
             },
             {
               "type": "Control",
