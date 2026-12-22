@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -890,4 +891,62 @@ func TestRebuildCustomPlaylist_NewPlaylistGoesInTheOtherGroup(t *testing.T) {
 
 	require.NoError(t, rebuildCustomPlaylist(customPlaylistDef{Name: "Rock Only", Genres: []string{"rock"}}))
 	require.Contains(t, *uri, "group=AI+Playlists")
+}
+
+// ── Finding the existing playlist ────────────────────────────────
+
+func TestFindPlaylistID_DoesNotClaimALongerName(t *testing.T) {
+	existing := map[string]string{
+		"Custom Folk Metal (21 Dec, 22:00)": "metal",
+		"Custom Pop Rock":                   "poprock",
+	}
+	require.Equal(t, "", findPlaylistID(existing, "Custom Folk"))
+	require.Equal(t, "", findPlaylistID(existing, "Custom Pop"))
+	require.Equal(t, "metal", findPlaylistID(existing, "Custom Folk Metal"))
+	require.Equal(t, "poprock", findPlaylistID(existing, "Custom Pop Rock"))
+}
+
+func TestFindPlaylistID_PicksTheLatestOfSeveral(t *testing.T) {
+	existing := map[string]string{
+		"Custom Folk":                       "undated",
+		"Custom Folk (30 Nov, 23:00)":       "november",
+		"Custom Folk (21 Dec, 09:00)":       "morning",
+		"Custom Folk (21 Dec, 22:00)":       "latest",
+		"Custom Folk Metal (21 Dec, 23:00)": "metal",
+	}
+	for range 50 { // map order is random
+		require.Equal(t, "latest", findPlaylistID(existing, "Custom Folk"))
+	}
+}
+
+// Rebuilds Folk and Folk Metal every hour for a day against a fake server.
+func TestUpsertPlaylist_OverlappingNamesDoNotPileUp(t *testing.T) {
+	resetMocks()
+	host.ConfigMock.On("Get", "show_dates_in_title").Return("true", true)
+	names := map[string]string{} // id -> name
+	byName := func() map[string]string {
+		m := map[string]string{}
+		for id, n := range names {
+			m[n] = id
+		}
+		return m
+	}
+	host.SubsonicAPIMock.On("Call", "getPlaylists.view?").Return(`{"subsonic-response":{"playlists":{"playlist":[]}}}`, nil)
+	host.SubsonicAPIMock.On("Call", mock.Anything).Return(`{"subsonic-response":{}}`, nil).Run(func(args mock.Arguments) {
+		endpoint, query, _ := strings.Cut(args.String(0), "?")
+		q, err := url.ParseQuery(query)
+		require.NoError(t, err)
+		if id := q.Get("playlistId"); id == "" {
+			names[fmt.Sprintf("p%d", len(names)+1)] = q.Get("name")
+		} else if endpoint == "updatePlaylist" {
+			names[id] = q.Get("name")
+		}
+	})
+
+	for range 24 {
+		upsertPlaylist("Custom Folk Metal", []string{"m"}, byName(), "")
+		upsertPlaylist("Custom Folk", []string{"f"}, byName(), "")
+	}
+
+	require.Len(t, names, 2)
 }

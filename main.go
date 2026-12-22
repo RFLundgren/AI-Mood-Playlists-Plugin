@@ -750,15 +750,46 @@ func groupForTag(tag string) string {
 	return configGroup("playlist_group_other", defaultGroupOther)
 }
 
+// titleDateLayout is the "last generated" stamp in playlist titles and comments.
+const titleDateLayout = "02 Jan, 15:04"
+
+// findPlaylistID returns the playlist whose name is exactly baseLabel, or
+// baseLabel followed by a "(02 Jan, 15:04)" stamp, or "" if there is none. A
+// bare prefix match is not enough: "Folk" would also claim "Folk Metal". If
+// several playlists match, the one with the latest stamp wins, so every
+// rebuild refreshes the same one.
+func findPlaylistID(existingIDs map[string]string, baseLabel string) string {
+	var bestID, bestName string
+	var bestTime time.Time
+	for name, id := range existingIDs {
+		rest, ok := strings.CutPrefix(name, baseLabel)
+		if !ok {
+			continue
+		}
+		// Parsed stamps have no year (year 0), so an undated name sorts before them.
+		stamp := time.Date(-1, 1, 1, 0, 0, 0, 0, time.UTC)
+		if rest != "" {
+			var err error
+			if stamp, err = time.Parse(" ("+titleDateLayout+")", rest); err != nil {
+				continue
+			}
+		}
+		if bestID == "" || stamp.After(bestTime) || (stamp.Equal(bestTime) && name > bestName) {
+			bestID, bestName, bestTime = id, name, stamp
+		}
+	}
+	return bestID
+}
+
 // upsertPlaylist creates a new playlist or replaces the tracks in an
-// existing one, matched by name prefix, and stamps a "last generated"
+// existing one (see findPlaylistID), and stamps a "last generated"
 // timestamp into the title/comment per the show_dates_in_title setting.
 //
 // group is applied only when the playlist is created. An existing playlist is
 // found by name wherever the user has filed it and is never sent a group, so
 // moving a playlist between groups survives every rebuild.
 func upsertPlaylist(baseLabel string, songIDs []string, existingIDs map[string]string, group string) {
-	now := time.Now().Format("02 Jan, 15:04")
+	now := time.Now().Format(titleDateLayout)
 
 	fullName := baseLabel
 	if configBool("show_dates_in_title", true) {
@@ -766,13 +797,7 @@ func upsertPlaylist(baseLabel string, songIDs []string, existingIDs map[string]s
 	}
 	commentStr := "Last generated: " + now
 
-	var plID string
-	for name, id := range existingIDs {
-		if strings.HasPrefix(name, baseLabel) {
-			plID = id
-			break
-		}
-	}
+	plID := findPlaylistID(existingIDs, baseLabel)
 
 	var params string
 	isUpdate := plID != ""
@@ -797,12 +822,7 @@ func upsertPlaylist(baseLabel string, songIDs []string, existingIDs map[string]s
 	}
 
 	if !isUpdate {
-		for name, id := range getExistingPlaylistIDs() {
-			if strings.HasPrefix(name, baseLabel) {
-				plID = id
-				break
-			}
-		}
+		plID = findPlaylistID(getExistingPlaylistIDs(), baseLabel)
 	}
 
 	if plID != "" {
