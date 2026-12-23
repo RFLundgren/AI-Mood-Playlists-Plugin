@@ -16,8 +16,23 @@ instead of running its own audio analysis.
 
 ## Status
 
-**Working, tested end-to-end in production.** Builds cleanly via TinyGo, 46 unit tests pass natively (no WASM
+**Working, tested end-to-end in production.** Current version: **0.4.1**. Builds cleanly via TinyGo, 55 unit tests pass natively (no WASM
 runtime needed), and it's been run against a real library with real AI-Auto-Tagging-written tags.
+
+## What's new
+
+### 0.4.1
+
+- **Fixed: playlists with overlapping names piling up.** A playlist such as `AI Folk` could take over `AI Folk Metal`, so new copies kept being created. A playlist is now matched only by its exact name, with or without the date stamp.
+- If several copies already exist, each rebuild refreshes the newest one. The plugin never deletes playlists, so remove the extra copies yourself once after updating.
+
+### 0.4.0
+
+- **Playlist groups:** new playlists are filed in `AI Moods`, `AI Genres` or `AI Playlists` on a server with playlist groups. See [Playlist groups](#playlist-groups).
+
+### 0.3.0
+
+- Large tags no longer fail to rebuild. Playlists are built from a random sample of each tag, so they vary between rebuilds.
 
 ## Why this fork exists
 
@@ -216,7 +231,7 @@ Set via Navidrome's Admin → Plugins → AI Mood Playlists → Config, after in
 | `playlist_tag_categories` | `genre,mood` | Which tag categories to build playlists from at all |
 | `genre_allowlist` / `mood_allowlist` | full built-in vocabulary (pre-filled, editable) | Comma-separated list of genre/mood values to build a playlist for. Delete entries to narrow it down, clear entirely to build none for that category. See **Picking which playlists get created** above |
 | `playlist_name_prefix` | `AI ` | Text prepended to every auto-generated playlist name. See **Naming your playlists** above |
-| `playlist_group_moods` / `playlist_group_genres` / `playlist_group_other` | `AI Moods` / `AI Genres` / `AI Playlists` | The playlist group new playlists are filed in on a Navidrome with playlist groups (other servers ignore it). Applied only when a playlist is first created; type `none` for no group. See **Playlist groups** below |
+| `playlist_group_moods` / `playlist_group_genres` / `playlist_group_other` | `AI Moods` / `AI Genres` / `AI Playlists` | The playlist group new playlists are filed in on a Navidrome with playlist groups (other servers ignore it). Applied only when a playlist is first created; type `none` for no group. See **Playlist groups** above |
 | `custom_playlists` | empty (= none) | User-defined genre+mood combination playlists, one per line/`;`. See **Building your own genre + mood combination playlists** above |
 | `playlist_size` | `50` | Tracks per playlist |
 | `max_tracks_per_artist` | `3` | Per-artist cap per playlist (0 = no limit) |
@@ -230,10 +245,12 @@ matches `navidrome_user`.
 
 ## Installing
 
-1. Build `ai-mood-playlists.ndp` (see Building below), or get one from wherever you're distributing it
+1. Download `ai-mood-playlists.ndp` from the [latest release](https://github.com/RFLundgren/AI-Mood-Playlists-Plugin/releases/latest), or build it (see Building below). If you already have the plugin installed as `mood-playlists.ndp`, download that file instead: the file name is the plugin's ID
 2. Copy it to `<navidrome-data>/plugins/`
 3. Restart Navidrome (or use `ND_PLUGINS_AUTORELOAD=true`)
 4. Admin → Plugins → AI Mood Playlists → grant **Users Permission**, then fill in **Config**
+
+**Updating:** copy the new file over the old one, keeping its name, then turn the plugin back on in Admin → Plugins. Navidrome disables a plugin whose file has changed.
 
 ## Building
 
