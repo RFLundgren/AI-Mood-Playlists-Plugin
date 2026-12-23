@@ -4,16 +4,32 @@ on:
   push:
     tags:
       - 'v*'
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: write
+
+defaults:
+  run:
+    working-directory: plugin
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          path: plugin
+
+      # go.mod points at ../navidrome-experimental/plugins/pdk/go, so the server's
+      # plugin toolkit has to sit next to this repo.
+      - name: Get the Navidrome plugin toolkit
+        uses: actions/checkout@v6
+        with:
+          repository: RFLundgren/navidrome_experimental
+          path: navidrome-experimental
+          sparse-checkout: plugins/pdk/go
 
       - name: Setup TinyGo
         uses: acifani/setup-tinygo@v3
@@ -24,22 +40,28 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version: '1.26'
+          cache-dependency-path: plugin/go.sum
 
-      - name: Build WASM
-        run: make build
-
-      - name: Package NDP
+      - name: Build and package NDP
         run: make package
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: mood-playlists.ndp
-          path: mood-playlists.ndp
+          path: plugin/mood-playlists.ndp
 
-      - name: Create Release
+      # A release made by hand already has its files and notes, so leave it alone.
+      - name: Create release if there isn't one
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v3
-        with:
-          files: mood-playlists.ndp
-          generate_release_notes: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "Release $TAG already exists, nothing to do."
+          else
+            cp mood-playlists.ndp ai-mood-playlists.ndp
+            gh release create "$TAG" --verify-tag --title "AI Mood Playlists $TAG" --generate-notes \
+              ai-mood-playlists.ndp mood-playlists.ndp
+          fi
